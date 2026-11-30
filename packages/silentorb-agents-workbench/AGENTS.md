@@ -13,7 +13,7 @@ deliberate layout or the user opts out.
 - Related repos are **sibling checkouts** (`../<repo>`) of the workbench on the
   host and are never nested in the workbench tree.
 - The host (WSL) runs a single rootless Podman **agent container**
-  (`scripts/agent`, image `docker/agent/`). Agents (Claude Code, OpenCode), the
+  (`scripts/agent`, image `docker/agent/`). Agents (Claude Code), the
   primary toolchain, git, and every workbench script run inside it. Every repo,
   the workbench included, is mounted read-write at `/opt/<repo>`, so
   sibling-relative paths resolve the same everywhere.

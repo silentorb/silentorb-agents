@@ -37,7 +37,7 @@ Names below (`<workbench>`, `<workbench>-agent`, user `vscode`) are placeholders
 ## 2. Agent container
 
 The WSL host runs exactly **one** container: the agent container, under the
-host user's rootless Podman. Claude Code, OpenCode, the primary toolchain (e.g.
+host user's rootless Podman. Claude Code, the primary toolchain (e.g.
 Bun), git, and every workbench script run inside it.
 
 | Piece | Pattern |
@@ -48,9 +48,8 @@ Bun), git, and every workbench script run inside it.
 | PID 1 | `catatonit` → entrypoint that first deletes Podman's per-boot state (`/tmp/storage-run-<uid>`, `$XDG_RUNTIME_DIR`), which a restart doesn't clear because `/tmp` isn't a tmpfs (otherwise: "boot ID differs"), then starts `podman system service --time=0` on that socket, then `sleep infinity` |
 | Run flags | `--userns=keep-id`, `--device /dev/fuse`, `--device /dev/net/tun`, `--security-opt label=disable`, `--security-opt unmask=/proc/sys`. **Never `--privileged`** |
 | Volumes | Named volumes for inner Podman storage (`~/.local/share/containers`), agent home state (e.g. `~/.claude` with `CLAUDE_CONFIG_DIR` pointing there), and heavy caches (`node_modules`). They survive `recreate` |
-| Host files | `~/.gitconfig` read-only; optional tool config dirs (e.g. OpenCode). No push credentials: pushing stays on the host (`scripts/push`) |
+| Host files | `~/.gitconfig` read-only. No push credentials: pushing stays on the host (`scripts/push`) |
 | Ports | Inner services publish into the agent's network namespace; the agent forwards each port to the host's `127.0.0.1` |
-| Host loopback | Opt-in (`--host-loopback`): pasta `--map-host-loopback` + `--add-host host.containers.internal:…`, for host-bound services such as Ollama. Off by default |
 
 `containers.conf` for the nested Podman: `userns = "keep-id"` (inner uid 1000 =
 agent `vscode` = host user, so files written to repos stay the user's),
@@ -77,7 +76,7 @@ otherwise fail builds.
 | Script | Pattern |
 | --- | --- |
 | `scripts/lib/paths.sh` | `WORKBENCH_ROOT`, `CONTAINER_ROOT=/opt`, `DEV_ROOT` (`/opt` in the agent, otherwise the workbench parent), `in_agent_container` (marker env), compose project/file, one var per repo, `to_container_path` (host `~/dev/<repo>/x` → `/opt/<repo>/x`), and `in_agent "$0" "$@"`: on the host, `exec scripts/agent exec -w <mapped $PWD> bash /opt/<workbench>/scripts/<self> "$@"`; inside, return |
-| `scripts/agent` | Host only. `up [--host-loopback]` (build image if missing, create/start), `claude` / `opencode` / `shell` (interactive), `exec [-w dir] cmd…` (non-interactive; what scripts use), `status`, `stop`, `logs`, `build`, `recreate [--host-loopback]`. A `REPOS` list of siblings to mount (missing ones skipped) and a `PORTS` list |
+| `scripts/agent` | Host only. `up` (build image if missing, create/start), `claude` / `shell` (interactive), `exec [-w dir] cmd…` (non-interactive; what scripts use), `status`, `stop`, `logs`, `build`, `recreate`. A `REPOS` list of siblings to mount (missing ones skipped) and a `PORTS` list |
 | `scripts/compose` | `in_agent`, then `docker-compose -p <project> -f docker/compose.yml "$@"`, plus `rebuild <svc>` (build + force-recreate) |
 | `scripts/run [-C dir] <agent\|svc> <cmd…>` | On the host, re-exec in the agent with `-C` mapped to `/opt/…`. `agent` runs the command in place; a service name does `up -d --no-recreate <svc>`, then `exec -T -w <dir>` (pass git identity env through) |
 | Tool scripts | Start with the `in_agent "$0" "$@"` preamble; per-service runners (`run-in-<svc>.sh`) wrap `scripts/run <svc>` |
