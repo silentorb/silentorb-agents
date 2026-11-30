@@ -2,77 +2,113 @@
 name: workbench-env
 description: >-
   Create and maintain Silent Orb multi-repo workbench infrastructure: sibling
-  repo layout, Docker Compose services with /workspaces/<repo> mounts, an
-  optional thin Dev Container, scripts/run + scripts/compose + scripts/push,
+  repo layout, a single rootless Podman agent container (agents, toolchain and
+  scripts at /workspaces/<repo>) running the inner Compose stack on nested
+  Podman, scripts/agent + scripts/run + scripts/compose + scripts/push,
   Claude/Cursor config, and agent-doc routing to the owning repo. Use when
-  scaffolding or evolving a workbench, its Compose services, scripts, or
-  workbench AGENTS.md repo/doc tables.
+  scaffolding or evolving a workbench, its agent image, inner Compose services,
+  scripts, or workbench AGENTS.md repo/doc tables.
 ---
 
 # Workbench environment patterns
 
 Procedural guidance to **create and maintain** workbench orchestration. The
-standing defaults (host-first, sibling layout, compose canonical, docs routed to
-the owning repo) live in this package's [`AGENTS.md`](../AGENTS.md). Don't
-invent product-domain rules here.
+standing defaults (sibling layout, one agent container, nested inner stack,
+docs routed to the owning repo) live in this package's
+[`AGENTS.md`](../AGENTS.md). Don't invent product-domain rules here.
 
-Each workbench keeps its own repo list, services, and scripts. This skill does
-**not** ship shared runnable scripts; each workbench carries a small copy.
+Each workbench keeps its own repo list, image, services, and scripts. This skill
+does **not** ship shared runnable scripts; each workbench carries a small copy.
+Names below (`<workbench>`, `<workbench>-agent`, user `vscode`) are placeholders.
 
 ## 1. Repo layout
 
 | Piece | Pattern |
 | --- | --- |
 | Host | Workbench and product repos are siblings (`~/dev/<repo>`), with no nested `.mnt/` |
-| Containers | Every repo mounted at `/workspaces/<repo>`, workbench included (`workspaceFolder: /workspaces/<workbench>`) |
+| Agent container | Every repo, the workbench included, bind-mounted at `/workspaces/<repo>`; default working dir `/workspaces/<workbench>` |
+| Inner services | Same `/workspaces/<repo>` paths, so sibling-relative paths resolve identically on the host, in the agent, and in inner services |
 | Product repos | Path deps and workspaces point at siblings (`../imp-rs`), never at workbench-specific paths |
-| Overrides | `.devcontainer/.env` (gitignored) + committed `.env.example`; `*_PATH` / `*_REPO` vars with `../../<repo>` defaults |
+| Overrides | `docker/.env` (gitignored) + committed `docker/.env.example`; `*_REPO` vars with `../../<repo>` defaults (relative to `docker/compose.yml`, i.e. agent-container paths) |
 
-## 2. Docker Compose (canonical) + optional Dev Container
+## 2. Agent container
+
+The WSL host runs exactly **one** container: the agent container, under the
+host user's rootless Podman. Claude Code, OpenCode, the primary toolchain (e.g.
+Bun), git, and every workbench script run inside it.
 
 | Piece | Pattern |
 | --- | --- |
-| Compose | `.devcontainer/docker-compose.yml`, top-level `name: <workbench>_devcontainer` |
-| Volumes | YAML anchor list `${FOO_PATH:-../../foo}:/workspaces/foo`. Each service gets only what it needs |
-| Services | One per toolchain role (e.g. Rust, Bun/WebKit, Windows cross). Set `user: vscode` and `working_dir`. Default command `sleep infinity` |
-| Profiles | On-demand tool or cross-compile services get a named profile. The IDE/agent attach service gets `profiles: ["ide"]` |
-| Everything runtime | Devices, env, ports, init/chown steps live in compose (an entrypoint script if needed), **not** in `devcontainer.json` |
-| Dev Container | `dockerComposeFile`, `service`, `runServices`, `workspaceFolder`, `remoteUser`, editor customizations. Features only for in-container agents (e.g. docker-outside-of-docker) |
+| Image | `docker/agent/Dockerfile` (+ `containers.conf`, `storage.conf`, `entrypoint.sh`). Installs podman, podman-docker (`docker` → podman), uidmap, passt, fuse-overlayfs, netavark/aardvark-dns, crun, catatonit, docker-compose v2, the toolchain, and the agent CLIs |
+| User | Non-root `vscode` uid 1000. `/etc/subuid` / `subgid` give it every other id in the outer namespace (`1:999`, `1001:64535`) so nested rootless Podman can map users |
+| Marker env | e.g. `<WORKBENCH>_AGENT=1`, so scripts know they're inside; also `XDG_RUNTIME_DIR` and `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock` |
+| PID 1 | `catatonit` → entrypoint that first deletes Podman's per-boot state (`/tmp/storage-run-<uid>`, `$XDG_RUNTIME_DIR`), which a restart doesn't clear because `/tmp` isn't a tmpfs (otherwise: "boot ID differs"), then starts `podman system service --time=0` on that socket, then `sleep infinity` |
+| Run flags | `--userns=keep-id`, `--device /dev/fuse`, `--device /dev/net/tun`, `--security-opt label=disable`, `--security-opt unmask=/proc/sys`. **Never `--privileged`** |
+| Volumes | Named volumes for inner Podman storage (`~/.local/share/containers`), agent home state (e.g. `~/.claude` with `CLAUDE_CONFIG_DIR` pointing there), and heavy caches (`node_modules`). They survive `recreate` |
+| Host files | `~/.gitconfig` read-only; optional tool config dirs (e.g. OpenCode). No push credentials: pushing stays on the host (`scripts/push`) |
+| Ports | Inner services publish into the agent's network namespace; the agent forwards each port to the host's `127.0.0.1` |
+| Host loopback | Opt-in (`--host-loopback`): pasta `--map-host-loopback` + `--add-host host.containers.internal:…`, for host-bound services such as Ollama. Off by default |
 
-## 3. Scripts
+`containers.conf` for the nested Podman: `userns = "keep-id"` (inner uid 1000 =
+agent `vscode` = host user, so files written to repos stay the user's),
+`netns`/`ipcns`/`utsns`/`cgroupns = "host"`, `cgroups = "disabled"`,
+`cgroup_manager = "cgroupfs"`, `events_logger = "file"`, `default_sysctls = []`,
+`compose_providers = [docker-compose]`. `storage.conf`: overlay driver with
+`fuse-overlayfs` as `mount_program`. Use `podman --cgroup-manager=cgroupfs` on the
+host too: shells without a systemd user session (e.g. ones a desktop app starts)
+otherwise fail builds.
+
+## 3. Inner stack (Compose on nested Podman)
+
+| Piece | Pattern |
+| --- | --- |
+| File | `docker/compose.yml`, top-level `name: <workbench>`. Run with **docker-compose v2** on the nested Podman API socket (podman-compose mis-expands `${VAR:-default}` in `environment:`) |
+| Volumes | YAML anchor lists `${FOO_REPO:-../../foo}:/workspaces/foo`. Each service gets only what it needs. Bind mounts are recursive, so a service mounting `/workspaces/<repo>` sees the agent's volume mounted under it (one shared `node_modules`) |
+| Services | One per server or extra toolchain (e.g. dev server, Rust). Set `user: vscode` and `working_dir`. Images usually come from the owning repo's `docker/Dockerfile.dev` |
+| Profiles | On-demand toolchains and sidecars get a named profile; only the default dev servers start without one. No toolbox service for the agent's own toolchain: it runs in the agent container |
+| Everything runtime | Devices, env, ports, init/chown steps live in compose (an entrypoint script if needed) |
+| Sibling compose files | Sibling repos' own `docker compose` sidecars and `docker buildx build` calls run nested too, via podman-docker on the same socket |
+
+## 4. Scripts
 
 | Script | Pattern |
 | --- | --- |
-| `scripts/lib/paths.sh` | `WORKBENCH_ROOT`, `DEV_ROOT` (`/workspaces` in a container, otherwise the workbench parent), `CONTAINER_ROOT=/workspaces`, compose project/file, one var per repo |
-| `scripts/compose` | `docker compose -p <project> -f <file> "$@"`, plus `rebuild <svc>` (build + force-recreate) |
-| `scripts/run [-C dir] <svc> <cmd…>` | Host: `up -d --no-recreate <svc>`, then `exec -T -w <dir mapped to /workspaces/…>`. In a container: run in place |
-| Tool scripts | On the host, re-exec into the owning service (e.g. an `in_tools "$0" "$@"` preamble); in a container, run in place |
-| `scripts/push` | Resolve `$DEV_ROOT/<name>`. Skip missing, non-git, detached HEAD, no-`origin`, read-only. Push in dependency order, then the workbench |
+| `scripts/lib/paths.sh` | `WORKBENCH_ROOT`, `CONTAINER_ROOT=/workspaces`, `DEV_ROOT` (`/workspaces` in the agent, otherwise the workbench parent), `in_agent_container` (marker env), compose project/file, one var per repo, `to_container_path` (host `~/dev/<repo>/x` → `/workspaces/<repo>/x`), and `in_agent "$0" "$@"`: on the host, `exec scripts/agent exec -w <mapped $PWD> bash /workspaces/<workbench>/scripts/<self> "$@"`; inside, return |
+| `scripts/agent` | Host only. `up [--host-loopback]` (build image if missing, create/start), `claude` / `opencode` / `shell` (interactive), `exec [-w dir] cmd…` (non-interactive; what scripts use), `status`, `stop`, `logs`, `build`, `recreate [--host-loopback]`. A `REPOS` list of siblings to mount (missing ones skipped) and a `PORTS` list |
+| `scripts/compose` | `in_agent`, then `docker-compose -p <project> -f docker/compose.yml "$@"`, plus `rebuild <svc>` (build + force-recreate) |
+| `scripts/run [-C dir] <agent\|svc> <cmd…>` | On the host, re-exec in the agent with `-C` mapped to `/workspaces/…`. `agent` runs the command in place; a service name does `up -d --no-recreate <svc>`, then `exec -T -w <dir>` (pass git identity env through) |
+| Tool scripts | Start with the `in_agent "$0" "$@"` preamble; per-service runners (`run-in-<svc>.sh`) wrap `scripts/run <svc>` |
+| `scripts/push` | Runs on the **host** (credentials live there). Resolve `$DEV_ROOT/<name>`. Skip missing, non-git, detached HEAD, no-`origin`, read-only. Push in dependency order, then the workbench |
 
-Never recreate services implicitly; an IDE may be attached. Host-path
-translation (e.g. `LOCAL_WORKSPACE_FOLDER`) is only needed for
-docker-outside-of-docker calls made from inside the Dev Container.
+Never recreate the agent container or inner services implicitly: an agent
+session (possibly the caller) runs inside it. `scripts/agent build` then
+`recreate` after changing `docker/agent/`; `recreate` after cloning a new
+sibling so it gets mounted.
 
-## 4. Agent config and docs
+## 5. Agent config and docs
 
 1. `CLAUDE.md` = `@AGENTS.md`. Keep the workbench `AGENTS.md` lean: purpose,
-   repo table (`../<repo>`, role, required/optional), "Running things"
-   (service ↔ toolchain, `scripts/run` examples), verify matrix, conventions.
-   Move big routing tables into an on-demand `docs/` file.
+   repo table (`../<repo>`, role, required/optional), "Running things" (agent
+   container vs inner services ↔ toolchain, `scripts/run` examples), an
+   "Agent container" section (sessions, volumes, credentials), verify matrix,
+   conventions. Move big routing tables into an on-demand `docs/` file.
 2. `.claude/settings.json`: `permissions.additionalDirectories` for siblings
    (they're within the user-level working-directory allowance) and an
-   allowlist for `scripts/run` / `scripts/compose` read-only verbs.
+   allowlist for `scripts/run` / `scripts/compose` read-only verbs. The agent
+   container's Claude settings live in its home volume, apart from the host's.
 3. Skills: committed relative symlinks
    `.claude/skills/<skill>` → `../../../silentorb-agents/packages/<pkg>/<skill>`
-   (and the same under `.agents/skills/` for Cursor).
+   (and the same under `.agents/skills/` for Cursor). They resolve inside the
+   agent too, since siblings keep their relative layout under `/workspaces`.
 4. `.gitignore`: `.claude/worktrees/`, `.claude/settings.local.json`, `.env`.
 5. `<workbench>.code-workspace` with `../<repo>` folders for IDE use on the host.
 6. Product / domain guidance goes in the repo that owns it.
 
 ## Checklist (add or change a sibling repo)
 
-- [ ] Compose volume anchor(s) and the services that need it
-- [ ] `.env.example` override var
+- [ ] `scripts/agent` `REPOS` (then `scripts/agent recreate`)
+- [ ] Inner compose volume anchor(s) and the services that need it
+- [ ] `docker/.env.example` override var
 - [ ] `scripts/lib/paths.sh` var
 - [ ] `scripts/push` list (if writable / published)
 - [ ] `.claude/settings.json` `additionalDirectories`

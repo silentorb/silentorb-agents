@@ -8,20 +8,28 @@ its skills** and the standing defaults below.
 These apply without the user asking, unless the project already uses a different
 deliberate layout or the user opts out.
 
-### Host-first, sibling layout
+### Sibling layout, one agent container
 
-- Agents (Claude Code, Cursor) run on the **host (WSL)** from the workbench
-  directory. Related repos are **sibling checkouts** (`../<repo>`) and are never
-  mounted into the workbench tree.
-- Toolchains run in **Docker Compose** services (`.devcontainer/docker-compose.yml`).
-  Inside containers every repo, the workbench included, is mounted at
-  `/workspaces/<repo>`, so sibling-relative paths resolve the same everywhere.
-- Compose is the **single source of truth**. The Dev Container
-  (`devcontainer.json`) is an optional thin attach layer with no mounts, env,
-  devices, or start hooks of its own. Agent-only attach services use
-  `profiles: ["ide"]`.
-- The Compose project `name` matches what Dev Containers would use
-  (`<workbench>_devcontainer`), so host scripts and the IDE share one stack.
+- Related repos are **sibling checkouts** (`../<repo>`) of the workbench on the
+  host and are never nested in the workbench tree.
+- The host (WSL) runs a single rootless Podman **agent container**
+  (`scripts/agent`, image `docker/agent/`). Agents (Claude Code, OpenCode), the
+  primary toolchain, git, and every workbench script run inside it. Every repo,
+  the workbench included, is mounted at `/workspaces/<repo>`, so
+  sibling-relative paths resolve the same everywhere.
+- Everything else (dev servers, extra toolchains, sidecars, CI images) runs in
+  the **inner stack** `docker/compose.yml`, on the agent's own rootless Podman
+  (Podman-in-Podman, never `--privileged`) via docker-compose v2 on its API
+  socket. `docker` in the agent is podman, so sibling repos' `docker` scripts
+  run nested too. Inner containers default to `userns=keep-id`, so files they
+  write stay the host user's.
+- Scripts work from the host too: they call `in_agent` (`scripts/lib/paths.sh`)
+  to re-exec inside the agent container, starting it if needed.
+  `scripts/run` takes `agent` or an inner service name. Overrides live in
+  `docker/.env`.
+- Pushing stays on the host (`scripts/push`); the agent has no push
+  credentials. Don't stop or recreate the agent container or inner services
+  without asking: an agent session may be running in it.
 
 ### Agent-doc routing
 
@@ -39,4 +47,4 @@ Concrete repo tables and verify commands stay in the **consuming** workbench
 
 | Trigger | Skill |
 | --- | --- |
-| Creating or maintaining a multi-repo workbench env (Compose services, `scripts/run` / `scripts/compose` / `scripts/push`, sibling repo list, agent-doc routing) | [workbench-env](./workbench-env/SKILL.md) |
+| Creating or maintaining a multi-repo workbench env (agent container image, inner Compose services, `scripts/agent` / `scripts/run` / `scripts/compose` / `scripts/push`, sibling repo list, agent-doc routing) | [workbench-env](./workbench-env/SKILL.md) |
