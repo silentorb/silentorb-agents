@@ -15,8 +15,13 @@ deliberate layout or the user opts out.
 - The host (WSL) runs a single rootless Podman **agent container**
   (`scripts/agent`, image `docker/agent/`). Agents (Claude Code, OpenCode), the
   primary toolchain, git, and every workbench script run inside it. Every repo,
-  the workbench included, is mounted at `/workspaces/<repo>`, so
+  the workbench included, is mounted read-write at `/opt/<repo>`, so
   sibling-relative paths resolve the same everywhere.
+- **One workbench, many workspaces.** A single workbench is the superset of all
+  workbench use cases; don't fork per-focus workbenches (and agent containers).
+  Focus areas are **workspaces**: `workspaces/<name>/AGENTS.md` guidance files
+  (repos, runners, verify matrix, rules; they may overlap), loaded into a
+  root-cwd session by a workbench-local `/workspace <name>` skill.
 - Everything else (dev servers, extra toolchains, sidecars, CI images) runs in
   the **inner stack** `docker/compose.yml`, on the agent's own rootless Podman
   (Podman-in-Podman, never `--privileged`) via docker-compose v2 on its API
@@ -36,7 +41,8 @@ deliberate layout or the user opts out.
 - Product / domain agent docs live in the **sibling repo that owns them**
   (prefer that repo's `AGENTS.md` / `docs/`).
 - Workbench-root docs cover **orchestration only** (repo table, services,
-  scripts, verify matrix pointers). Large on-demand indexes go in `docs/`,
+  scripts, workspace table with a routing line, verify matrix pointers);
+  per-focus rules and verify rows go in the workspace files. Large on-demand indexes go in `docs/`,
   not the always-loaded `AGENTS.md`.
 - `CLAUDE.md` contains only `@AGENTS.md`.
 

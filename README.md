@@ -21,11 +21,11 @@ committed `.agents/skills` symlinks, and root `AGENTS.md` file links):
 [docs/container-installation.md](./docs/container-installation.md). That guide
 is a shared pattern for one common use case, not a definitive install contract.
 
-**Silent Orb workbenches** (silentorb, aura, imp): consume the sibling checkout
+**The Silent Orb workbench** (silentorb-workbench): consumes the sibling checkout
 directly — committed relative symlinks `.claude/skills/<skill>` (and
 `.agents/skills/<skill>`) → `../../../silentorb-agents/packages/<package>/<skill>`
 (no ORAS install; the workbench's agent container mounts this repo at
-`/workspaces/silentorb-agents`, so the links resolve there too). From the
+`/opt/silentorb-agents`, so the links resolve there too). From the
 silentorb workbench root, verify with
 `scripts/run -C ../silentorb-agents agent env DRY_RUN=1 bash pack/pack.sh`.
 
@@ -44,7 +44,7 @@ Pre-CI packer **container** smoke (builds `pack/Dockerfile`, runs one ephemeral
 container, removes it). Default `DRY_RUN=1`. Needs Docker (or podman-docker)
 and a repo path the container engine can see for the bind mount. GitHub
 Actions, a normal host checkout, and a workbench agent container (its nested
-Podman sees the agent's `/workspaces` paths) are fine. Under
+Podman sees the agent's `/opt` paths) are fine. Under
 docker-outside-of-docker, set `HOST_REPO_PATH` (or `SILENTORB_AGENTS_REPO`) to
 the host path of this repo, or use bare `pack.sh` above instead:
 
