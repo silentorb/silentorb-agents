@@ -4,7 +4,7 @@ description: >-
   Create and maintain Silent Orb multi-repo workbench infrastructure: sibling
   repo layout, a single rootless Podman agent container (agents, toolchain and
   scripts at /opt/<repo>) running the inner Compose stack on nested
-  Podman, scripts/agent + scripts/run + scripts/compose + scripts/push,
+  Podman, scripts/agent + scripts/container + scripts/run + scripts/compose + scripts/push,
   Claude/Cursor config, per-focus workspaces, and agent-doc routing to the
   owning repo. Use when
   scaffolding or evolving a workbench, its agent image, inner Compose services,
@@ -75,15 +75,16 @@ otherwise fail builds.
 
 | Script | Pattern |
 | --- | --- |
-| `scripts/lib/paths.sh` | `WORKBENCH_ROOT`, `CONTAINER_ROOT=/opt`, `DEV_ROOT` (`/opt` in the agent, otherwise the workbench parent), `in_agent_container` (marker env), compose project/file, one var per repo, `to_container_path` (host `~/dev/<repo>/x` → `/opt/<repo>/x`), and `in_agent "$0" "$@"`: on the host, `exec scripts/agent exec -w <mapped $PWD> bash /opt/<workbench>/scripts/<self> "$@"`; inside, return |
-| `scripts/agent` | Host only. `up` (build image if missing, create/start), `claude` / `shell` (interactive), `exec [-w dir] cmd…` (non-interactive; what scripts use), `status`, `stop`, `logs`, `build`, `recreate`. A `REPOS` list of siblings to mount (missing ones skipped) and a `PORTS` list |
+| `scripts/lib/paths.sh` | `WORKBENCH_ROOT`, `CONTAINER_ROOT=/opt`, `DEV_ROOT` (`/opt` in the agent, otherwise the workbench parent), `in_agent_container` (marker env), compose project/file, one var per repo, `to_container_path` (host `~/dev/<repo>/x` → `/opt/<repo>/x`), and `in_agent "$0" "$@"`: on the host, `exec scripts/container exec -w <mapped $PWD> bash /opt/<workbench>/scripts/<self> "$@"`; inside, return |
+| `scripts/agent [args…]` | Claude Code in the agent container (via `scripts/container exec`); every argument goes to `claude`, so `--continue` / `--resume` work. Inside the container it runs `claude` directly |
+| `scripts/container` | Host only; container lifecycle, never Claude itself. `up` (build image if missing, create/start), `shell` (interactive), `exec [-w dir] cmd…` (non-interactive; what scripts use), `status`, `stop`, `logs`, `build`, `recreate`. A `REPOS` list of siblings to mount (missing ones skipped) and a `PORTS` list |
 | `scripts/compose` | `in_agent`, then `docker-compose -p <project> -f docker/compose.yml "$@"`, plus `rebuild <svc>` (build + force-recreate) |
 | `scripts/run [-C dir] <agent\|svc> <cmd…>` | On the host, re-exec in the agent with `-C` mapped to `/opt/…`. `agent` runs the command in place; a service name does `up -d --no-recreate <svc>`, then `exec -T -w <dir>` (pass git identity env through) |
 | Tool scripts | Start with the `in_agent "$0" "$@"` preamble; per-service runners (`run-in-<svc>.sh`) wrap `scripts/run <svc>` |
 | `scripts/push` | Runs on the **host** (credentials live there). Resolve `$DEV_ROOT/<name>`. Skip missing, non-git, detached HEAD, no-`origin`, read-only. Push in dependency order, then the workbench |
 
 Never recreate the agent container or inner services implicitly: an agent
-session (possibly the caller) runs inside it. `scripts/agent build` then
+session (possibly the caller) runs inside it. `scripts/container build` then
 `recreate` after changing `docker/agent/`; `recreate` after cloning a new
 sibling so it gets mounted.
 
@@ -92,7 +93,7 @@ sibling so it gets mounted.
 1. `CLAUDE.md` = `@AGENTS.md`. Keep the workbench `AGENTS.md` lean: purpose,
    repo table (`../<repo>`, role, required/optional), "Running things" (agent
    container vs inner services ↔ toolchain, `scripts/run` examples), an
-   "Agent container" section (sessions, volumes, credentials), verify matrix,
+   "Claude sessions" section (`scripts/agent`, volumes, credentials), verify matrix,
    conventions. Move big routing tables into an on-demand `docs/` file.
 2. `.claude/settings.json`: `permissions.additionalDirectories` for siblings
    (they're within the user-level working-directory allowance) and an
@@ -119,7 +120,7 @@ verify matrix. Workspaces may overlap.
 
 ## Checklist (add or change a sibling repo)
 
-- [ ] `scripts/agent` `REPOS` (then `scripts/agent recreate`)
+- [ ] `scripts/container` `REPOS` (then `scripts/container recreate`)
 - [ ] Inner compose volume anchor(s) and the services that need it
 - [ ] `docker/.env.example` override var
 - [ ] `scripts/lib/paths.sh` var
